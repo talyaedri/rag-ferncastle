@@ -45,7 +45,7 @@ cell('''for i,r in sorted(records.items()):
     print(f"T{i}",r["answer"],"\\n")
 if 12 in records:
     print(json.dumps(records[12],indent=2,default=str,ensure_ascii=False))''')
-section('11 · Evidence checks','Simulate missing retrieval and change the pickup amount in a separate, temporary test index. Original passages and orders remain unchanged.', '''def probe():
+section('11 · Evidence checks','Simulate missing retrieval and change the pickup amount in a temporary copy of retrieved evidence. Original passages and orders remain unchanged.', '''def probe():
     missing = ask(customer,question,search=lambda *args:{})
     print("NO HITS",missing["answer"])
     assert not missing["citations"] and not missing["chunks"]
