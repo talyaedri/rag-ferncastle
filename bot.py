@@ -138,11 +138,22 @@ def normalize_weekdays(text):
 
 # %% Model and evidence contract
 def llm(system,payload):
-    response = client.chat.completions.create(model=MODEL,reasoning_effort="medium",
-        response_format={"type":"json_object"},messages=[
-        {"role":"system","content":system+" Return one JSON object."},
-        {"role":"user","content":json.dumps(payload,default=str,ensure_ascii=False)}])
-    return json.loads(response.choices[0].message.content)
+    required = ({"orders":bool,"queries":list} if '"orders":boolean' in system else
+                {"expressions":list,"ledgers":list} if '"ledgers":' in system else
+                {"pass":bool,"missing":list} if '"pass":true' in system else {"answer":str})
+    for _ in range(2):
+        response = client.chat.completions.create(model=MODEL,reasoning_effort="medium",
+            response_format={"type":"json_object"},messages=[
+            {"role":"system","content":system+" Return one JSON object. Required keys: "+", ".join(required)},
+            {"role":"user","content":json.dumps(payload,default=str,ensure_ascii=False)}])
+        try:
+            parsed=json.loads(response.choices[0].message.content or "{}")
+            if isinstance(parsed,dict) and all(isinstance(parsed.get(k),t) for k,t in required.items()):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    raise ValueError("Model response did not match the required JSON fields")
+
 
 
 class State(TypedDict,total=False):
@@ -252,7 +263,7 @@ def make_graph(customer,version,search=search_policy):
                     if any(x<0 for x in amounts): raise ValueError()
                     net=sum(amounts[:len(credits)])-sum(amounts[len(credits):])
                     results["ledger "+oid]=dict(credits=credits,new_fees=fees,net=f"{net:.2f}")
-                except (KeyError,ArithmeticError,ValueError,SyntaxError,TypeError):
+                except (KeyError,ArithmeticError,ValueError,SyntaxError,TypeError,IndexError):
                     invalid.append(ledger)
             if not invalid: break
             data["repair"]="Convert these invalid entries to bare numeric or date expressions: "+str(invalid)
