@@ -32,7 +32,7 @@ with connect() as db:
 section('05 · Customer-scoped SQL','The application supplies the identity. No user-provided SQL.',chunks[4])
 section('06 · Calculator','Only arithmetic expressions and two calendar operations are allowed.',chunks[5])
 section('07 · Model instructions','The system prompt defines evidence, safety and output requirements.',chunks[6])
-section('08 · LangGraph','Plan → retrieve → compute → draft → evidence review. Missing evidence or inaccessible orders stop early.',chunks[7])
+section('08 · LangGraph','Plan → retrieve → eligibility → compute → evidence review. Missing evidence or inaccessible orders stop early.',chunks[7])
 section('09 · Ask a question','Change the demo customer and question below. Every call starts a fresh graph.', '''customer = "C-111"
 question = "I want to return everything from my last order. How much will I get back?"
 demo = ask(customer,question)
