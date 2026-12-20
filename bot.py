@@ -1,6 +1,6 @@
 # %% Configuration
 import ast, json, hashlib, os, re, io
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime
 from decimal import Decimal
 from typing import TypedDict
 from pathlib import Path
@@ -11,7 +11,7 @@ from pypdf import PdfReader
 from langgraph.graph import StateGraph, START, END
 
 TODAY = date(2027, 2, 15)
-MODEL = "gpt-5-mini"
+MODEL = "gpt-5.4-mini"
 EMBED = "text-embedding-3-small"
 
 
@@ -123,9 +123,22 @@ def calculate(expr):
     return str(visit(ast.parse(expr,mode="eval").body))
 
 
+def normalize_weekdays(text):
+    """Check weekday labels mechanically without inventing any new dates."""
+    def fix(match):
+        raw=match[1]
+        fmt="%Y-%m-%d" if raw[0].isdigit() else "%B %d, %Y"
+        try:
+            return datetime.strptime(raw,fmt).strftime("%A, %B %d, %Y").replace(" 0"," ")
+        except ValueError:
+            return match[0]
+    return re.sub(r"\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),? "
+                  r"(\d{4}-\d{2}-\d{2}|[A-Z][a-z]+ \d{1,2}, \d{4})",fix,text)
+
+
 # %% Model and evidence contract
 def llm(system,payload):
-    response = client.chat.completions.create(model=MODEL,reasoning_effort="low",
+    response = client.chat.completions.create(model=MODEL,reasoning_effort="medium",
         response_format={"type":"json_object"},messages=[
         {"role":"system","content":system+" Return one JSON object."},
         {"role":"user","content":json.dumps(payload,default=str,ensure_ascii=False)}])
@@ -206,12 +219,16 @@ def make_graph(customer,version,search=search_policy):
         evidence to decide all components. If none, ledgers=[].
         No commentary, labels, equals signs, percent signs, currency symbols or units.
         For each applicable time limit include 'date YYYY-MM-DD N' with its start and duration
-        from the evidence, even for expired opportunities. Use zero days to find a weekday.
+        from the evidence, even for expired opportunities. Anchor date operations only
+        at an actual database date or today, never a shifted or inferred date. Apply the retrieved
+        counting convention once. The date operator adds N days to the exact anchor. Use zero days to find a weekday.
         Include elapsed intervals, each fee and the final net amount as decimal expressions.
         Use only + - * / and parentheses.
         Compute from applicable item amounts. A paid component excluded from a subtotal
         cannot be deducted again. Do not mix charges between orders. Include full original
         totals for cancellations and net values of alternative options. Return an empty array if nothing to compute."""
+        anchors = {str(TODAY)} | {str(r[key]) for r in s["rows"]
+                    for key in ("order_date","delivered_date","delivery_slot") if r[key]}
         results = {}
         data = dict(evidence(s),eligibility=s["draft"])
         for _ in range(2):
@@ -220,8 +237,11 @@ def make_graph(customer,version,search=search_policy):
             for expr in req.get("expressions",[])[:24]:
                 try:
                     if not isinstance(expr,str): raise ValueError()
+                    if expr.startswith("date ") and expr.split()[1] not in anchors:
+                        invalid.append(expr)
+                        continue
                     results[expr]=calculate(expr)
-                except (ArithmeticError,ValueError,SyntaxError,TypeError):
+                except (ArithmeticError,ValueError,SyntaxError,TypeError,IndexError):
                     invalid.append(expr)
             for ledger in req.get("ledgers",[])[:8]:
                 try:
@@ -241,6 +261,9 @@ def make_graph(customer,version,search=search_policy):
             for field in ("order_date","delivered_date","delivery_slot"):
                 if row[field]:
                     expr = f"date {row[field]} 0"
+                    if expr.startswith("date ") and expr.split()[1] not in anchors:
+                        invalid.append(expr)
+                        continue
                     results[expr]=calculate(expr)
         return dict(calculations=results)
 
@@ -252,12 +275,14 @@ def make_graph(customer,version,search=search_policy):
             components, excluded components and applicable fee bases with citations. Do not
             compute any totals. Include associated services and all applicable deadlines. Apply order status to all its lines.
             Treat distinct orders independently, including any remaining options for each
-            declined request. State the exact net amount and last date for each viable option.
+            declined request. Identify the source date field and duration without computing the end date.
             Never use unrelated orders or invent examples.""",data)["answer"]
         return dict(draft=text)
 
     def answer(s):
-        data = dict(evidence(s),calculations=s["calculations"],draft=s["draft"])
+        totals = {"{{"+k.split()[1]+"}}": "$"+v["net"]
+                  for k,v in s["calculations"].items() if k.startswith("ledger ")}
+        data = dict(evidence(s),calculations=s["calculations"],draft=s["draft"],net_tokens=totals)
         for _ in range(2):
             text = llm(INSTRUCTIONS+"""
                 You are the final evidence editor. Independently check the draft, then output
@@ -273,18 +298,25 @@ def make_graph(customer,version,search=search_policy):
                 and final net money back. Never subtract charges absent from the starting amount.
                 Include only relevant dates. Verify weekdays using the calendar results.
                 Never mention notes unless asked. No instructions to pursue expired options.
-                Treat the ledger as a proposal. Confirm each credit belongs to an eligible item and
-                verify every fee against membership, product category, quantity and flags before
-                using the sum. Reject inconsistent arithmetic. For delivery questions include
+                Do not recompute net amounts or weekdays. Where a ledger applies insert its
+                EXACT token from net_tokens, with both pairs of braces, instead of a numeric
+                refund. The application renders the verified amount. If there is an inconsistency
+                omit the token and flag it for review. Include applicable percentage rates.
+                For delivery questions give order ID, exact status, slot, and include
                 booked services shown by positive line fees. Do not claim a service is absent
                 when it is recorded. Give refund amounts for each viable alternative. A nonrefunded charge is
                 zero credit, not an additional fee. Verify every inline (Section X) against supplied IDs. Do not group citations.""",data)["answer"]
+            for token,amount in totals.items():
+                text=text.replace(token,amount)
+            if "{{" in text or "}}" in text:
+                data["retry"]="Use only provided tokens."
+                continue
             text = re.sub(r"\(Sections? ([0-9., and]+)\)",
                           lambda m:" ".join("(Section "+x+")" for x in
                           re.findall(r"\d+(?:\.\d+)?",m[1])),text)
             refs = re.findall(r"\(Section (\d+(?:\.\d+)?)\)",text)
             if refs and set(refs)<=set(s["chunks"]):
-                return dict(answer=text,citations=refs)
+                return dict(answer=normalize_weekdays(text),citations=refs)
             data["retry"]="Cite only these exact IDs: "+str(list(s["chunks"]))+". Rewrite using (Section X) after every claim."
         return dict(answer="I cannot verify this answer. Please contact customer care.",citations=[])
 
