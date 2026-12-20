@@ -25,14 +25,14 @@ for k,v in docs.items(): print(k,v.splitlines()[0])''')
 section('03 · Embed and index','Only this step uses a write connection. SHA-256 identifies a document and embedding model version.',chunks[2]+'''
 VERSION = index_policy(docs)
 print("Index ready",VERSION[:12])''')
-section('04 · Semantic search','Inspect the five nearest sections and their cosine scores for a paraphrase.',chunks[3]+'''
+section('04 · Semantic search','Inspect the five nearest sections and their cosine scores. Additional context is marked separately.',chunks[3]+'''
 with connect() as db:
     for k,v in search_policy(db,["My purchase does not fit in the room"],VERSION).items():
-        print(k,v["body"].splitlines()[0],v["matches"][0][-1])''')
+        print(k,v["body"].splitlines()[0],v["matches"][0][-1] if v["matches"] else "context")''')
 section('05 · Customer-scoped SQL','The application supplies the identity. No user-provided SQL.',chunks[4])
 section('06 · Calculator','Only arithmetic expressions and two calendar operations are allowed.',chunks[5])
 section('07 · Model instructions','The system prompt defines evidence, safety and output requirements.',chunks[6])
-section('08 · LangGraph','Plan → retrieve → compute → respond. Missing evidence or inaccessible orders stop early.',chunks[7])
+section('08 · LangGraph','Plan → retrieve → compute → draft → evidence review. Missing evidence or inaccessible orders stop early.',chunks[7])
 section('09 · Ask a question','Change the demo customer and question below. Every call starts a fresh graph.', '''customer = "C-111"
 question = "I want to return everything from my last order. How much will I get back?"
 demo = ask(customer,question)
